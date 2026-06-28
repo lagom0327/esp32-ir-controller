@@ -1,0 +1,8 @@
+# 機密設定（WiFi 帳密、MQTT server）
+include/config.h
+
+# 系統 / 編輯器
+.DS_Store
+.pio/
+.vscode/
+.claude/

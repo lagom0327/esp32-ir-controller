@@ -1,0 +1,5 @@
+#pragma once
+
+static const char* const ssid        = "你的WiFi名稱";
+static const char* const password    = "你的WiFi密碼";
+static const char* const mqtt_server = "192.168.x.x";  // Home Assistant IP

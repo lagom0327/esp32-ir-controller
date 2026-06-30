@@ -33,8 +33,30 @@ uint8_t acTemp  = 16;
 uint8_t acMode  = kPanasonicAcCool;
 uint8_t acFan   = 4;  // 遙控器最強風實際數值
 
-bool autoTempTriggered = false;  // 07:30~10:00 室溫觸發，時段外重置
-bool auto830Triggered  = false;  // 上班日 08:30 固定觸發，離開該分鐘重置
+bool autoTempTriggered = false;
+bool auto830Triggered  = false;
+
+// 國定假日（寫死，每年年底更新）
+// ⚠️ 不含颱風假——颱風假需手動關閉電源或拔插頭
+// ⚠️ 軍人節(0903)為特定節日，視公司規定決定是否加入
+// ⚠️ 每年更新：查 https://data.gov.tw/dataset/123662
+const char* HOLIDAYS[] = {
+  "20260925",  // 中秋節 (五)
+  "20260928",  // 教師節 (一)
+  "20261009",  // 國慶補假 (五)
+  "20261026",  // 光復節補假 (一)
+  "20261225",  // 行憲紀念日 (五)
+};
+const int HOLIDAYS_COUNT = sizeof(HOLIDAYS) / sizeof(HOLIDAYS[0]);
+
+bool isHoliday(struct tm* t) {
+  char date[9];
+  sprintf(date, "%04d%02d%02d", 1900 + t->tm_year, 1 + t->tm_mon, t->tm_mday);
+  for (int i = 0; i < HOLIDAYS_COUNT; i++) {
+    if (strcmp(date, HOLIDAYS[i]) == 0) return true;
+  }
+  return false;
+}
 
 // 所有 log 統一加時間前綴
 String ts() {
@@ -81,11 +103,12 @@ void checkAutoAC() {
   struct tm t;
   if (!getLocalTime(&t)) return;
 
-  int totalMin  = t.tm_hour * 60 + t.tm_min;
-  bool weekday  = (t.tm_wday >= 1 && t.tm_wday <= 5);  // 週一～週五
+  int totalMin = t.tm_hour * 60 + t.tm_min;
+
+  bool workday  = (t.tm_wday >= 1 && t.tm_wday <= 5) && !isHoliday(&t);
 
   // 規則一：上班日 07:30～10:00 室溫超過 25°C 自動開機
-  bool inWindow = weekday && (totalMin >= 7 * 60 + 30) && (totalMin < 10 * 60);
+  bool inWindow = workday && (totalMin >= 7 * 60 + 30) && (totalMin < 10 * 60);
   if (inWindow && roomTemp > 25.0 && !autoTempTriggered) {
     Serial.printf("%s[自動-溫度] 室溫 %.1f°C > 25°C，自動開機\n", ts().c_str(), roomTemp);
     acPower = true;
@@ -95,7 +118,7 @@ void checkAutoAC() {
   if (!inWindow) autoTempTriggered = false;
 
   // 規則二：上班日 08:30 固定開機
-  bool at830 = weekday && (totalMin == 8 * 60 + 30);
+  bool at830 = workday && (totalMin == 8 * 60 + 30);
   if (at830 && !auto830Triggered) {
     Serial.printf("%s[自動-定時] 上班日 08:30 固定開機\n", ts().c_str());
     acPower = true;

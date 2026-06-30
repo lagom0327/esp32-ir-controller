@@ -1,0 +1,221 @@
+#ifdef PANASONIC_WEB
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <IRremoteESP8266.h>
+#include <IRrecv.h>
+#include <IRutils.h>
+#include <ir_Panasonic.h>
+#include <DHT.h>
+#include <time.h>
+#include "config.h"
+
+const uint16_t kIrLedPin = 4;
+const uint16_t kRecvPin  = 15;
+
+IRrecv irrecv(kRecvPin, 1024, 50, true);
+decode_results recvResults;
+
+const panasonic_ac_remote_model_t AC_MODEL = kPanasonicDke;
+
+IRPanasonicAc ac(kIrLedPin);
+WebServer server(80);
+
+const uint16_t kDhtPin = 14;
+DHT dht(kDhtPin, DHT11);
+float roomTemp     = 0;
+float roomHumidity = 0;
+unsigned long lastDhtRead = 0;
+
+bool    acPower = false;
+uint8_t acTemp  = 16;
+uint8_t acMode  = kPanasonicAcCool;
+uint8_t acFan   = 4;  // 遙控器最強風實際數值
+
+bool autoTempTriggered = false;  // 07:30~10:00 室溫觸發，時段外重置
+bool auto830Triggered  = false;  // 上班日 08:30 固定觸發，離開該分鐘重置
+
+// 所有 log 統一加時間前綴
+String ts() {
+  struct tm t;
+  if (!getLocalTime(&t)) return "[--:--:--] ";
+  char buf[12];
+  sprintf(buf, "[%02d:%02d:%02d] ", t.tm_hour, t.tm_min, t.tm_sec);
+  return String(buf);
+}
+
+void sendAC() {
+  ac.setModel(AC_MODEL);
+  ac.setPower(acPower);
+  ac.setMode(acMode);
+  ac.setTemp(acTemp);
+  ac.setFan(acFan);
+  ac.setSwingVertical(kPanasonicAcSwingVHigh);
+  ac.setSwingHorizontal(kPanasonicAcSwingHMiddle);
+  ac.send();
+  Serial.printf("%s[IR] 送出 Power:%s Temp:%d Mode:%d Fan:%d\n",
+    ts().c_str(), acPower ? "ON" : "OFF", acTemp, acMode, acFan);
+}
+
+String modeLabel() {
+  switch (acMode) {
+    case kPanasonicAcCool: return "冷氣";
+    case kPanasonicAcHeat: return "暖氣";
+    case kPanasonicAcDry:  return "除濕";
+    case kPanasonicAcFan:  return "送風";
+    default:               return "自動";
+  }
+}
+
+String currentTimeStr() {
+  struct tm t;
+  if (!getLocalTime(&t)) return "--:--";
+  char buf[6];
+  sprintf(buf, "%02d:%02d", t.tm_hour, t.tm_min);
+  return String(buf);
+}
+
+void checkAutoAC() {
+  if (roomTemp <= 0) return;
+  struct tm t;
+  if (!getLocalTime(&t)) return;
+
+  int totalMin  = t.tm_hour * 60 + t.tm_min;
+  bool weekday  = (t.tm_wday >= 1 && t.tm_wday <= 5);  // 週一～週五
+
+  // 規則一：上班日 07:30～10:00 室溫超過 25°C 自動開機
+  bool inWindow = weekday && (totalMin >= 7 * 60 + 30) && (totalMin < 10 * 60);
+  if (inWindow && roomTemp > 25.0 && !autoTempTriggered) {
+    Serial.printf("%s[自動-溫度] 室溫 %.1f°C > 25°C，自動開機\n", ts().c_str(), roomTemp);
+    acPower = true;
+    sendAC();
+    autoTempTriggered = true;
+  }
+  if (!inWindow) autoTempTriggered = false;
+
+  // 規則二：上班日 08:30 固定開機
+  bool at830 = weekday && (totalMin == 8 * 60 + 30);
+  if (at830 && !auto830Triggered) {
+    Serial.printf("%s[自動-定時] 上班日 08:30 固定開機\n", ts().c_str());
+    acPower = true;
+    sendAC();
+    auto830Triggered = true;
+  }
+  if (!at830) auto830Triggered = false;
+}
+
+String htmlPage() {
+  String h = "<!DOCTYPE html><html><head>";
+  h += "<meta charset=\"UTF-8\">";
+  h += "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
+  h += "<title>Panasonic</title>";
+  h += "<style>";
+  h += "body{font-family:sans-serif;text-align:center;background:#f0f4f8;padding:20px;margin:0}";
+  h += "h1{color:#333}";
+  h += ".card{background:white;border-radius:12px;padding:20px;margin:16px auto;max-width:360px;box-shadow:0 2px 8px rgba(0,0,0,.1)}";
+  h += ".status{font-size:22px;margin:8px 0}";
+  h += ".auto{font-size:13px;color:#888;margin:3px 0;text-align:left;padding-left:8px}";
+  h += "button{padding:12px 20px;margin:6px;font-size:16px;border:none;border-radius:8px;cursor:pointer;min-width:80px}";
+  h += ".green{background:#4CAF50;color:white}.red{background:#f44336;color:white}";
+  h += ".blue{background:#2196F3;color:white}.gray{background:#9E9E9E;color:white}";
+  h += "</style></head><body>";
+  h += "<h1>Panasonic \xe5\x86\xb7\xe6\xb0\xa3\xe6\x8e\xa7\xe5\x88\xb6</h1>";
+  h += "<div class=\"card\">";
+  h += "<div class=\"status\">\xe7\x8f\xbe\xe5\x9c\xa8\xe6\x99\x82\xe9\x96\x93\xef\xbc\x9a" + currentTimeStr() + "</div>";
+  h += "<div class=\"status\">\xe9\x9b\xbb\xe6\xba\x90\xef\xbc\x9a" + String(acPower ? "ON" : "OFF") + "</div>";
+  h += "<div class=\"status\">\xe8\xa8\xad\xe5\xae\x9a\xe6\xba\xab\xe5\xba\xa6\xef\xbc\x9a" + String(acTemp) + " C</div>";
+  h += "<div class=\"status\">\xe6\xa8\xa1\xe5\xbc\x8f\xef\xbc\x9a" + modeLabel() + "</div>";
+  h += "<div class=\"status\">\xe5\xae\xa4\xe6\xb8\xa9\xef\xbc\x9a" + (roomTemp > 0 ? String(roomTemp, 1) + " C" : "--") + "</div>";
+  h += "<div class=\"status\">\xe6\xb9\xbf\xe5\xba\xa6\xef\xbc\x9a" + (roomHumidity > 0 ? String(roomHumidity, 0) + " %" : "--") + "</div>";
+  h += "<div class=\"auto\">&#9654; 07:30~10:00 \xe5\xae\xa4\xe6\xb8\xa9 &gt; 25&deg;C \xe8\x87\xaa\xe5\x8b\x95\xe9\x96\x8b\xe6\xa9\x9f</div>";   // 室溫 > 25°C 自動開機
+  h += "<div class=\"auto\">&#9654; \xe4\xb8\x8a\xe7\x8f\xad\xe6\x97\xa5 08:30 \xe5\x9b\xba\xe5\xae\x9a\xe9\x96\x8b\xe6\xa9\x9f</div>";            // 上班日 08:30 固定開機
+  h += "</div><div class=\"card\"><div>";
+  h += "<button class=\"green\" onclick=\"go('/power/on')\">\xe9\x96\x8b\xe6\xa9\x9f</button>";
+  h += "<button class=\"red\" onclick=\"go('/power/off')\">\xe9\x97\x9c\xe6\xa9\x9f</button>";
+  h += "</div><div>";
+  h += "<button class=\"blue\" onclick=\"go('/temp/up')\">\xe6\xba\xab\xe5\xba\xa6 +</button>";
+  h += "<button class=\"blue\" onclick=\"go('/temp/down')\">\xe6\xba\xab\xe5\xba\xa6 -</button>";
+  h += "</div><div>";
+  h += "<button class=\"blue\" onclick=\"go('/mode/cool')\">\xe5\x86\xb7\xe6\xb0\xa3</button>";
+  h += "<button class=\"blue\" onclick=\"go('/mode/heat')\">\xe6\x9a\x96\xe6\xb0\xa3</button>";
+  h += "<button class=\"blue\" onclick=\"go('/mode/dry')\">\xe9\x99\xa4\xe6\xb9\xbf</button>";
+  h += "<button class=\"gray\" onclick=\"go('/mode/fan')\">\xe9\x80\x81\xe9\xa2\xa8</button>";
+  h += "</div></div>";
+  h += "<script>function go(p){fetch(p).then(()=>location.reload())}</script>";
+  h += "</body></html>";
+  return h;
+}
+
+void redirect() { server.sendHeader("Location", "/"); server.send(302); }
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  ac.begin();
+  dht.begin();
+  irrecv.enableIRIn();
+
+  WiFi.begin(ssid, password);
+  Serial.print("[WiFi] 連線中");
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) {
+    delay(500); Serial.print(".");
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n[WiFi] 已連線，IP: " + WiFi.localIP().toString());
+    configTime(8 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+    Serial.print("[NTP] 對時中");
+    struct tm t;
+    for (int i = 0; i < 20 && !getLocalTime(&t); i++) {
+      delay(500); Serial.print(".");
+    }
+    Serial.printf("\n%s[NTP] 對時完成\n", ts().c_str());
+  } else {
+    Serial.println("\n[WiFi] 連線失敗，請確認 SSID 與密碼");
+  }
+
+  server.on("/", []()           { server.send(200, "text/html", htmlPage()); });
+  server.on("/power/on",  []()  { acPower = true;              sendAC(); redirect(); });
+  server.on("/power/off", []()  { acPower = false;             sendAC(); redirect(); });
+  server.on("/temp/up",   []()  { if (acTemp < 30) acTemp++;  sendAC(); redirect(); });
+  server.on("/temp/down", []()  { if (acTemp > 16) acTemp--;  sendAC(); redirect(); });
+  server.on("/mode/cool", []()  { acMode = kPanasonicAcCool;  sendAC(); redirect(); });
+  server.on("/mode/heat", []()  { acMode = kPanasonicAcHeat;  sendAC(); redirect(); });
+  server.on("/mode/dry",  []()  { acMode = kPanasonicAcDry;   sendAC(); redirect(); });
+  server.on("/mode/fan",  []()  { acMode = kPanasonicAcFan;   sendAC(); redirect(); });
+  server.begin();
+  Serial.printf("%s[HTTP] 伺服器啟動\n", ts().c_str());
+}
+
+void loop() {
+  server.handleClient();
+
+  if (irrecv.decode(&recvResults)) {
+    Serial.printf("%s[IR收] 協議: %s  bits: %d\n",
+      ts().c_str(), typeToString(recvResults.decode_type).c_str(), recvResults.bits);
+    if (recvResults.decode_type == PANASONIC_AC) {
+      IRPanasonicAc recv(kIrLedPin);
+      recv.setRaw(recvResults.state);
+      Serial.printf("  Model:%d Power:%d Temp:%d Mode:%d Fan:%d SwingV:%d SwingH:%d\n",
+        recv.getModel(), recv.getPower(), recv.getTemp(), recv.getMode(), recv.getFan(),
+        recv.getSwingVertical(), recv.getSwingHorizontal());
+    }
+    irrecv.resume();
+  }
+
+  if (millis() - lastDhtRead > 5000) {
+    lastDhtRead = millis();
+    float t = dht.readTemperature();
+    float h = dht.readHumidity();
+    if (!isnan(t) && !isnan(h)) {
+      roomTemp     = t;
+      roomHumidity = h;
+      Serial.printf("%s[DHT11] 室溫:%.1f°C 濕度:%.0f%%\n", ts().c_str(), roomTemp, roomHumidity);
+      checkAutoAC();
+    } else {
+      Serial.printf("%s[DHT11] 讀取失敗\n", ts().c_str());
+    }
+  }
+}
+
+#endif // PANASONIC_WEB

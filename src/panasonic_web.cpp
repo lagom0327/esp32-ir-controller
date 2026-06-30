@@ -13,6 +13,7 @@
 
 const uint16_t kIrLedPin = 4;
 const uint16_t kRecvPin  = 15;
+const uint16_t kPirPin   = 13;
 
 IRrecv irrecv(kRecvPin, 1024, 50, true);
 decode_results recvResults;
@@ -37,6 +38,9 @@ uint8_t acSwingV = kPanasonicAcSwingVHigh;  // 2 = 第2高；10點後改5
 bool autoTempTriggered  = false;
 bool auto830Triggered   = false;
 bool autoSwingTriggered = false;
+
+unsigned long lastMotionTime = 0;
+const unsigned long kNoMotionOffMs = 2UL * 3600 * 1000;  // 2 小時無人關機
 
 // 國定假日（寫死，每年年底更新）
 // ⚠️ 不含颱風假——颱風假需手動關閉電源或拔插頭
@@ -146,13 +150,16 @@ void checkAutoAC() {
 }
 
 String statusJson() {
+  unsigned long noMotionSec = (millis() - lastMotionTime) / 1000;
   String j = "{";
   j += "\"time\":\"" + currentTimeStr() + "\",";
   j += "\"power\":" + String(acPower ? "true" : "false") + ",";
   j += "\"temp\":" + String(acTemp) + ",";
   j += "\"mode\":\"" + modeLabel() + "\",";
   j += "\"roomTemp\":" + (roomTemp > 0 ? String(roomTemp, 1) : "0") + ",";
-  j += "\"roomHumidity\":" + (roomHumidity > 0 ? String(roomHumidity, 0) : "0");
+  j += "\"roomHumidity\":" + (roomHumidity > 0 ? String(roomHumidity, 0) : "0") + ",";
+  j += "\"pir\":" + String(digitalRead(kPirPin) ? "true" : "false") + ",";
+  j += "\"noMotionSec\":" + String(noMotionSec);
   j += "}";
   return j;
 }
@@ -180,8 +187,11 @@ String htmlPage() {
   h += "<div class=\"status\">\xe6\xa8\xa1\xe5\xbc\x8f\xef\xbc\x9a<span id=\"s-mode\">" + modeLabel() + "</span></div>";
   h += "<div class=\"status\">\xe5\xae\xa4\xe6\xb8\xa9\xef\xbc\x9a<span id=\"s-rt\">" + (roomTemp > 0 ? String(roomTemp, 1) + " C" : "--") + "</span></div>";
   h += "<div class=\"status\">\xe6\xb9\xbf\xe5\xba\xa6\xef\xbc\x9a<span id=\"s-rh\">" + (roomHumidity > 0 ? String(roomHumidity, 0) + " %" : "--") + "</span></div>";
+  // 人體感應：有人 / 無人 + 無人經過時間
+  h += "<div class=\"status\">\xe4\xba\xba\xe5\x93\xa1\xef\xbc\x9a<span id=\"s-pir\">--</span></div>";   // 人員：
   h += "<div class=\"auto\">&#9654; 07:30~10:00 \xe5\xae\xa4\xe6\xb8\xa9 &gt; 25&deg;C \xe8\x87\xaa\xe5\x8b\x95\xe9\x96\x8b\xe6\xa9\x9f</div>";
   h += "<div class=\"auto\">&#9654; \xe4\xb8\x8a\xe7\x8f\xad\xe6\x97\xa5 08:30 \xe5\x9b\xba\xe5\xae\x9a\xe9\x96\x8b\xe6\xa9\x9f</div>";
+  h += "<div class=\"auto\">&#9654; 2 \xe5\xb0\x8f\xe6\x99\x82\xe7\x84\xa1\xe4\xba\xba\xe8\x87\xaa\xe5\x8b\x95\xe9\x97\x9c\xe6\xa9\x9f</div>";   // 2 小時無人自動關機
   h += "</div><div class=\"card\"><div>";
   h += "<button class=\"green\" onclick=\"go('/power/on')\">\xe9\x96\x8b\xe6\xa9\x9f</button>";
   h += "<button class=\"red\" onclick=\"go('/power/off')\">\xe9\x97\x9c\xe6\xa9\x9f</button>";
@@ -203,8 +213,12 @@ String htmlPage() {
   h += "document.getElementById('s-mode').textContent=d.mode;";
   h += "document.getElementById('s-rt').textContent=d.roomTemp>0?d.roomTemp.toFixed(1)+' C':'--';";
   h += "document.getElementById('s-rh').textContent=d.roomHumidity>0?d.roomHumidity.toFixed(0)+' %':'--';";
+  // PIR：有人顯示「有人」，無人顯示「無人 Xm」
+  h += "var nm=d.noMotionSec;var ms=d.pir?'\xe6\x9c\x89\xe4\xba\xba':'\xe7\x84\xa1\xe4\xba\xba '+";   // 有人 / 無人
+  h += "(nm<60?nm+'s':Math.floor(nm/60)+'m');";
+  h += "document.getElementById('s-pir').textContent=ms;";
   h += "})}";
-  h += "setInterval(upd,5000);";
+  h += "setInterval(upd,5000);upd();";
   h += "</script>";
   h += "</body></html>";
   return h;
@@ -218,6 +232,8 @@ void setup() {
   ac.begin();
   dht.begin();
   irrecv.enableIRIn();
+  pinMode(kPirPin, INPUT);
+  lastMotionTime = millis();
 
   WiFi.begin(ssid, password);
   Serial.print("[WiFi] 連線中");
@@ -239,7 +255,7 @@ void setup() {
 
   server.on("/", []()           { server.send(200, "text/html", htmlPage()); });
   server.on("/status",    []()  { server.send(200, "application/json", statusJson()); });
-  server.on("/power/on",  []()  { acPower = true;              sendAC(); redirect(); });
+  server.on("/power/on",  []()  { acPower = true; lastMotionTime = millis(); sendAC(); redirect(); });
   server.on("/power/off", []()  { acPower = false;             sendAC(); redirect(); });
   server.on("/temp/up",   []()  { if (acTemp < 30) acTemp++;  sendAC(); redirect(); });
   server.on("/temp/down", []()  { if (acTemp > 16) acTemp--;  sendAC(); redirect(); });
@@ -265,6 +281,17 @@ void loop() {
         recv.getSwingVertical(), recv.getSwingHorizontal());
     }
     irrecv.resume();
+  }
+
+  if (digitalRead(kPirPin)) {
+    lastMotionTime = millis();
+  }
+
+  if (acPower && (millis() - lastMotionTime > kNoMotionOffMs)) {
+    Serial.printf("%s[自動-無人] 2 小時無人，自動關機\n", ts().c_str());
+    acPower = false;
+    sendAC();
+    lastMotionTime = millis();  // 重置，避免連續觸發
   }
 
   if (millis() - lastDhtRead > 5000) {

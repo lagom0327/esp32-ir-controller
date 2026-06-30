@@ -145,6 +145,18 @@ void checkAutoAC() {
   }
 }
 
+String statusJson() {
+  String j = "{";
+  j += "\"time\":\"" + currentTimeStr() + "\",";
+  j += "\"power\":" + String(acPower ? "true" : "false") + ",";
+  j += "\"temp\":" + String(acTemp) + ",";
+  j += "\"mode\":\"" + modeLabel() + "\",";
+  j += "\"roomTemp\":" + (roomTemp > 0 ? String(roomTemp, 1) : "0") + ",";
+  j += "\"roomHumidity\":" + (roomHumidity > 0 ? String(roomHumidity, 0) : "0");
+  j += "}";
+  return j;
+}
+
 String htmlPage() {
   String h = "<!DOCTYPE html><html><head>";
   h += "<meta charset=\"UTF-8\">";
@@ -162,14 +174,14 @@ String htmlPage() {
   h += "</style></head><body>";
   h += "<h1>Panasonic \xe5\x86\xb7\xe6\xb0\xa3\xe6\x8e\xa7\xe5\x88\xb6</h1>";
   h += "<div class=\"card\">";
-  h += "<div class=\"status\">\xe7\x8f\xbe\xe5\x9c\xa8\xe6\x99\x82\xe9\x96\x93\xef\xbc\x9a" + currentTimeStr() + "</div>";
-  h += "<div class=\"status\">\xe9\x9b\xbb\xe6\xba\x90\xef\xbc\x9a" + String(acPower ? "ON" : "OFF") + "</div>";
-  h += "<div class=\"status\">\xe8\xa8\xad\xe5\xae\x9a\xe6\xba\xab\xe5\xba\xa6\xef\xbc\x9a" + String(acTemp) + " C</div>";
-  h += "<div class=\"status\">\xe6\xa8\xa1\xe5\xbc\x8f\xef\xbc\x9a" + modeLabel() + "</div>";
-  h += "<div class=\"status\">\xe5\xae\xa4\xe6\xb8\xa9\xef\xbc\x9a" + (roomTemp > 0 ? String(roomTemp, 1) + " C" : "--") + "</div>";
-  h += "<div class=\"status\">\xe6\xb9\xbf\xe5\xba\xa6\xef\xbc\x9a" + (roomHumidity > 0 ? String(roomHumidity, 0) + " %" : "--") + "</div>";
-  h += "<div class=\"auto\">&#9654; 07:30~10:00 \xe5\xae\xa4\xe6\xb8\xa9 &gt; 25&deg;C \xe8\x87\xaa\xe5\x8b\x95\xe9\x96\x8b\xe6\xa9\x9f</div>";   // 室溫 > 25°C 自動開機
-  h += "<div class=\"auto\">&#9654; \xe4\xb8\x8a\xe7\x8f\xad\xe6\x97\xa5 08:30 \xe5\x9b\xba\xe5\xae\x9a\xe9\x96\x8b\xe6\xa9\x9f</div>";            // 上班日 08:30 固定開機
+  h += "<div class=\"status\">\xe7\x8f\xbe\xe5\x9c\xa8\xe6\x99\x82\xe9\x96\x93\xef\xbc\x9a<span id=\"s-time\">" + currentTimeStr() + "</span></div>";
+  h += "<div class=\"status\">\xe9\x9b\xbb\xe6\xba\x90\xef\xbc\x9a<span id=\"s-power\">" + String(acPower ? "ON" : "OFF") + "</span></div>";
+  h += "<div class=\"status\">\xe8\xa8\xad\xe5\xae\x9a\xe6\xba\xab\xe5\xba\xa6\xef\xbc\x9a<span id=\"s-temp\">" + String(acTemp) + "</span> C</div>";
+  h += "<div class=\"status\">\xe6\xa8\xa1\xe5\xbc\x8f\xef\xbc\x9a<span id=\"s-mode\">" + modeLabel() + "</span></div>";
+  h += "<div class=\"status\">\xe5\xae\xa4\xe6\xb8\xa9\xef\xbc\x9a<span id=\"s-rt\">" + (roomTemp > 0 ? String(roomTemp, 1) + " C" : "--") + "</span></div>";
+  h += "<div class=\"status\">\xe6\xb9\xbf\xe5\xba\xa6\xef\xbc\x9a<span id=\"s-rh\">" + (roomHumidity > 0 ? String(roomHumidity, 0) + " %" : "--") + "</span></div>";
+  h += "<div class=\"auto\">&#9654; 07:30~10:00 \xe5\xae\xa4\xe6\xb8\xa9 &gt; 25&deg;C \xe8\x87\xaa\xe5\x8b\x95\xe9\x96\x8b\xe6\xa9\x9f</div>";
+  h += "<div class=\"auto\">&#9654; \xe4\xb8\x8a\xe7\x8f\xad\xe6\x97\xa5 08:30 \xe5\x9b\xba\xe5\xae\x9a\xe9\x96\x8b\xe6\xa9\x9f</div>";
   h += "</div><div class=\"card\"><div>";
   h += "<button class=\"green\" onclick=\"go('/power/on')\">\xe9\x96\x8b\xe6\xa9\x9f</button>";
   h += "<button class=\"red\" onclick=\"go('/power/off')\">\xe9\x97\x9c\xe6\xa9\x9f</button>";
@@ -182,7 +194,18 @@ String htmlPage() {
   h += "<button class=\"blue\" onclick=\"go('/mode/dry')\">\xe9\x99\xa4\xe6\xb9\xbf</button>";
   h += "<button class=\"gray\" onclick=\"go('/mode/fan')\">\xe9\x80\x81\xe9\xa2\xa8</button>";
   h += "</div></div>";
-  h += "<script>function go(p){fetch(p).then(()=>location.reload())}</script>";
+  h += "<script>";
+  h += "function go(p){fetch(p).then(()=>location.reload())}";
+  h += "function upd(){fetch('/status').then(r=>r.json()).then(d=>{";
+  h += "document.getElementById('s-time').textContent=d.time;";
+  h += "document.getElementById('s-power').textContent=d.power?'ON':'OFF';";
+  h += "document.getElementById('s-temp').textContent=d.temp;";
+  h += "document.getElementById('s-mode').textContent=d.mode;";
+  h += "document.getElementById('s-rt').textContent=d.roomTemp>0?d.roomTemp.toFixed(1)+' C':'--';";
+  h += "document.getElementById('s-rh').textContent=d.roomHumidity>0?d.roomHumidity.toFixed(0)+' %':'--';";
+  h += "})}";
+  h += "setInterval(upd,5000);";
+  h += "</script>";
   h += "</body></html>";
   return h;
 }
@@ -215,6 +238,7 @@ void setup() {
   }
 
   server.on("/", []()           { server.send(200, "text/html", htmlPage()); });
+  server.on("/status",    []()  { server.send(200, "application/json", statusJson()); });
   server.on("/power/on",  []()  { acPower = true;              sendAC(); redirect(); });
   server.on("/power/off", []()  { acPower = false;             sendAC(); redirect(); });
   server.on("/temp/up",   []()  { if (acTemp < 30) acTemp++;  sendAC(); redirect(); });

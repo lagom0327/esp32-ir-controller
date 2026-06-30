@@ -31,10 +31,12 @@ unsigned long lastDhtRead = 0;
 bool    acPower = false;
 uint8_t acTemp  = 16;
 uint8_t acMode  = kPanasonicAcCool;
-uint8_t acFan   = 4;  // 遙控器最強風實際數值
+uint8_t acFan    = 4;                       // 遙控器最強風實際數值
+uint8_t acSwingV = kPanasonicAcSwingVHigh;  // 2 = 第2高；10點後改5
 
-bool autoTempTriggered = false;
-bool auto830Triggered  = false;
+bool autoTempTriggered  = false;
+bool auto830Triggered   = false;
+bool autoSwingTriggered = false;
 
 // 國定假日（寫死，每年年底更新）
 // ⚠️ 不含颱風假——颱風假需手動關閉電源或拔插頭
@@ -73,7 +75,7 @@ void sendAC() {
   ac.setMode(acMode);
   ac.setTemp(acTemp);
   ac.setFan(acFan);
-  ac.setSwingVertical(kPanasonicAcSwingVHigh);
+  ac.setSwingVertical(acSwingV);
   ac.setSwingHorizontal(kPanasonicAcSwingHMiddle);
   ac.send();
   Serial.printf("%s[IR] 送出 Power:%s Temp:%d Mode:%d Fan:%d\n",
@@ -126,6 +128,21 @@ void checkAutoAC() {
     auto830Triggered = true;
   }
   if (!at830) auto830Triggered = false;
+
+  // 規則三：上班日 10:00 後改風向至 5（避免直吹同事，早上冷房效率優先）
+  bool after10 = workday && (totalMin >= 10 * 60);
+  if (after10 && !autoSwingTriggered) {
+    acSwingV = 5;
+    if (acPower) {
+      Serial.printf("%s[自動-風向] 10:00 後改風向至 5\n", ts().c_str());
+      sendAC();
+    }
+    autoSwingTriggered = true;
+  }
+  if (!after10) {
+    autoSwingTriggered = false;
+    acSwingV = kPanasonicAcSwingVHigh;  // 隔天早上重置回 2
+  }
 }
 
 String htmlPage() {

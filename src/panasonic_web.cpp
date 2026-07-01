@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <Preferences.h>
 #include <IRremoteESP8266.h>
 #include <IRrecv.h>
 #include <IRutils.h>
@@ -14,6 +15,8 @@
 const uint16_t kIrLedPin = 4;
 const uint16_t kRecvPin  = 15;
 const uint16_t kPirPin   = 13;
+
+Preferences prefs;
 
 IRrecv irrecv(kRecvPin, 1024, 50, true);
 decode_results recvResults;
@@ -28,6 +31,7 @@ DHT dht(kDhtPin, DHT11);
 float roomTemp     = 0;
 float roomHumidity = 0;
 unsigned long lastDhtRead = 0;
+unsigned long lastDhtLog  = 0;
 
 bool    acPower = false;
 uint8_t acTemp  = 16;
@@ -41,6 +45,9 @@ bool autoSwingTriggered = false;
 
 unsigned long lastMotionTime = 0;
 const unsigned long kNoMotionOffMs = 2UL * 3600 * 1000;  // 2 小時無人關機
+
+unsigned long lastWifiCheck = 0;
+const unsigned long kWifiCheckMs = 30UL * 1000;  // 每 30 秒檢查 WiFi
 
 // 國定假日（寫死，每年年底更新）
 // ⚠️ 不含颱風假——颱風假需手動關閉電源或拔插頭
@@ -84,6 +91,9 @@ void sendAC() {
   ac.send();
   Serial.printf("%s[IR] 送出 Power:%s Temp:%d Mode:%d Fan:%d\n",
     ts().c_str(), acPower ? "ON" : "OFF", acTemp, acMode, acFan);
+  prefs.begin("ac", false);
+  prefs.putBool("power", acPower);
+  prefs.end();
 }
 
 String modeLabel() {
@@ -158,6 +168,8 @@ String statusJson() {
   j += "\"mode\":\"" + modeLabel() + "\",";
   j += "\"roomTemp\":" + (roomTemp > 0 ? String(roomTemp, 1) : "0") + ",";
   j += "\"roomHumidity\":" + (roomHumidity > 0 ? String(roomHumidity, 0) : "0") + ",";
+  j += "\"swingV\":" + String(acSwingV) + ",";
+  j += "\"fan\":" + String(acFan) + ",";
   j += "\"pir\":" + String(digitalRead(kPirPin) ? "true" : "false") + ",";
   j += "\"noMotionSec\":" + String(noMotionSec);
   j += "}";
@@ -185,11 +197,13 @@ String htmlPage() {
   h += "<div class=\"status\">\xe9\x9b\xbb\xe6\xba\x90\xef\xbc\x9a<span id=\"s-power\">" + String(acPower ? "ON" : "OFF") + "</span></div>";
   h += "<div class=\"status\">\xe8\xa8\xad\xe5\xae\x9a\xe6\xba\xab\xe5\xba\xa6\xef\xbc\x9a<span id=\"s-temp\">" + String(acTemp) + "</span> C</div>";
   h += "<div class=\"status\">\xe6\xa8\xa1\xe5\xbc\x8f\xef\xbc\x9a<span id=\"s-mode\">" + modeLabel() + "</span></div>";
-  h += "<div class=\"status\">\xe5\xae\xa4\xe6\xb8\xa9\xef\xbc\x9a<span id=\"s-rt\">" + (roomTemp > 0 ? String(roomTemp, 1) + " C" : "--") + "</span></div>";
-  h += "<div class=\"status\">\xe6\xb9\xbf\xe5\xba\xa6\xef\xbc\x9a<span id=\"s-rh\">" + (roomHumidity > 0 ? String(roomHumidity, 0) + " %" : "--") + "</span></div>";
+  h += "<div class=\"status\">\xe5\xae\xa4\xe6\xba\xab\xef\xbc\x9a<span id=\"s-rt\">" + (roomTemp > 0 ? String(roomTemp, 1) + " C" : "--") + "</span></div>";
+  h += "<div class=\"status\">\xe6\xbf\x95\xe5\xba\xa6\xef\xbc\x9a<span id=\"s-rh\">" + (roomHumidity > 0 ? String(roomHumidity, 0) + " %" : "--") + "</span></div>";
   // 人體感應：有人 / 無人 + 無人經過時間
   h += "<div class=\"status\">\xe4\xba\xba\xe5\x93\xa1\xef\xbc\x9a<span id=\"s-pir\">--</span></div>";   // 人員：
-  h += "<div class=\"auto\">&#9654; 07:30~10:00 \xe5\xae\xa4\xe6\xb8\xa9 &gt; 25&deg;C \xe8\x87\xaa\xe5\x8b\x95\xe9\x96\x8b\xe6\xa9\x9f</div>";
+  h += "<div class=\"status\">\xe4\xb8\x8a\xe4\xb8\x8b\xe9\xa2\xa8\xe5\x90\x91\xef\xbc\x9a<span id=\"s-sv\">" + String(acSwingV) + "</span></div>";  // 上下風向：
+  h += "<div class=\"status\">\xe9\xa2\xa8\xe5\x8a\x9b\xef\xbc\x9a<span id=\"s-fan\">" + String(acFan) + "</span></div>";  // 風力：
+  h += "<div class=\"auto\">&#9654; \xe4\xb8\x8a\xe7\x8f\xad\xe6\x97\xa5 07:30~10:00 \xe5\xae\xa4\xe6\xba\xab &gt; 25&deg;C \xe8\x87\xaa\xe5\x8b\x95\xe9\x96\x8b\xe6\xa9\x9f</div>";
   h += "<div class=\"auto\">&#9654; \xe4\xb8\x8a\xe7\x8f\xad\xe6\x97\xa5 08:30 \xe5\x9b\xba\xe5\xae\x9a\xe9\x96\x8b\xe6\xa9\x9f</div>";
   h += "<div class=\"auto\">&#9654; 2 \xe5\xb0\x8f\xe6\x99\x82\xe7\x84\xa1\xe4\xba\xba\xe8\x87\xaa\xe5\x8b\x95\xe9\x97\x9c\xe6\xa9\x9f</div>";   // 2 小時無人自動關機
   h += "</div><div class=\"card\"><div>";
@@ -201,8 +215,21 @@ String htmlPage() {
   h += "</div><div>";
   h += "<button class=\"blue\" onclick=\"go('/mode/cool')\">\xe5\x86\xb7\xe6\xb0\xa3</button>";
   h += "<button class=\"blue\" onclick=\"go('/mode/heat')\">\xe6\x9a\x96\xe6\xb0\xa3</button>";
-  h += "<button class=\"blue\" onclick=\"go('/mode/dry')\">\xe9\x99\xa4\xe6\xb9\xbf</button>";
+  h += "<button class=\"blue\" onclick=\"go('/mode/dry')\">\xe9\x99\xa4\xe6\xbf\x95</button>";
   h += "<button class=\"gray\" onclick=\"go('/mode/fan')\">\xe9\x80\x81\xe9\xa2\xa8</button>";
+  h += "</div><div>";
+  h += "<span style=\"font-size:14px;line-height:2.5\">\xe4\xb8\x8a\xe4\xb8\x8b\xe9\xa2\xa8\xe5\x90\x91\xef\xbc\x9a</span>";  // 上下風向：
+  h += "<button class=\"blue\" onclick=\"go('/swingv/1')\">1</button>";
+  h += "<button class=\"blue\" onclick=\"go('/swingv/2')\">2</button>";
+  h += "<button class=\"blue\" onclick=\"go('/swingv/3')\">3</button>";
+  h += "<button class=\"blue\" onclick=\"go('/swingv/4')\">4</button>";
+  h += "<button class=\"blue\" onclick=\"go('/swingv/5')\">5</button>";
+  h += "</div><div>";
+  h += "<span style=\"font-size:14px;line-height:2.5\">\xe9\xa2\xa8\xe5\x8a\x9b\xef\xbc\x9a</span>";  // 風力：
+  h += "<button class=\"blue\" onclick=\"go('/fan/1')\">1</button>";
+  h += "<button class=\"blue\" onclick=\"go('/fan/2')\">2</button>";
+  h += "<button class=\"blue\" onclick=\"go('/fan/3')\">3</button>";
+  h += "<button class=\"blue\" onclick=\"go('/fan/4')\">4</button>";
   h += "</div></div>";
   h += "<script>";
   h += "function go(p){fetch(p).then(()=>location.reload())}";
@@ -217,6 +244,8 @@ String htmlPage() {
   h += "var nm=d.noMotionSec;var ms=d.pir?'\xe6\x9c\x89\xe4\xba\xba':'\xe7\x84\xa1\xe4\xba\xba '+";   // 有人 / 無人
   h += "(nm<60?nm+'s':Math.floor(nm/60)+'m');";
   h += "document.getElementById('s-pir').textContent=ms;";
+  h += "document.getElementById('s-sv').textContent=d.swingV;";
+  h += "document.getElementById('s-fan').textContent=d.fan;";
   h += "})}";
   h += "setInterval(upd,5000);upd();";
   h += "</script>";
@@ -234,6 +263,11 @@ void setup() {
   irrecv.enableIRIn();
   pinMode(kPirPin, INPUT);
   lastMotionTime = millis();
+
+  prefs.begin("ac", true);
+  acPower = prefs.getBool("power", false);
+  prefs.end();
+  Serial.printf("[NVS] 恢復 acPower: %s\n", acPower ? "ON" : "OFF");
 
   WiFi.begin(ssid, password);
   Serial.print("[WiFi] 連線中");
@@ -263,6 +297,15 @@ void setup() {
   server.on("/mode/heat", []()  { acMode = kPanasonicAcHeat;  sendAC(); redirect(); });
   server.on("/mode/dry",  []()  { acMode = kPanasonicAcDry;   sendAC(); redirect(); });
   server.on("/mode/fan",  []()  { acMode = kPanasonicAcFan;   sendAC(); redirect(); });
+  server.on("/swingv/1",  []()  { acSwingV = 1; if (acPower) sendAC(); redirect(); });
+  server.on("/swingv/2",  []()  { acSwingV = 2; if (acPower) sendAC(); redirect(); });
+  server.on("/swingv/3",  []()  { acSwingV = 3; if (acPower) sendAC(); redirect(); });
+  server.on("/swingv/4",  []()  { acSwingV = 4; if (acPower) sendAC(); redirect(); });
+  server.on("/swingv/5",  []()  { acSwingV = 5; if (acPower) sendAC(); redirect(); });
+  server.on("/fan/1",     []()  { acFan = 1;    if (acPower) sendAC(); redirect(); });
+  server.on("/fan/2",     []()  { acFan = 2;    if (acPower) sendAC(); redirect(); });
+  server.on("/fan/3",     []()  { acFan = 3;    if (acPower) sendAC(); redirect(); });
+  server.on("/fan/4",     []()  { acFan = 4;    if (acPower) sendAC(); redirect(); });
   server.begin();
   Serial.printf("%s[HTTP] 伺服器啟動\n", ts().c_str());
 }
@@ -294,14 +337,26 @@ void loop() {
     lastMotionTime = millis();  // 重置，避免連續觸發
   }
 
-  if (millis() - lastDhtRead > 5000) {
+  if (millis() - lastWifiCheck > kWifiCheckMs) {
+    lastWifiCheck = millis();
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.printf("%s[WiFi] 斷線，重連中...\n", ts().c_str());
+      WiFi.disconnect();
+      WiFi.begin(ssid, password);
+    }
+  }
+
+  if (millis() - lastDhtRead > 30000) {
     lastDhtRead = millis();
     float t = dht.readTemperature();
     float h = dht.readHumidity();
     if (!isnan(t) && !isnan(h)) {
       roomTemp     = t;
       roomHumidity = h;
-      Serial.printf("%s[DHT11] 室溫:%.1f°C 濕度:%.0f%%\n", ts().c_str(), roomTemp, roomHumidity);
+      if (millis() - lastDhtLog > 120000) {
+        lastDhtLog = millis();
+        Serial.printf("%s[DHT11] 室溫:%.1f°C 濕度:%.0f%%\n", ts().c_str(), roomTemp, roomHumidity);
+      }
       checkAutoAC();
     } else {
       Serial.printf("%s[DHT11] 讀取失敗\n", ts().c_str());

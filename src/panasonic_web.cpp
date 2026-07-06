@@ -127,6 +127,9 @@ void checkAutoAC() {
   bool inWindow = workday && (totalMin >= 7 * 60 + 30) && (totalMin < 10 * 60);
   if (inWindow && roomTemp > 25.0 && !autoTempTriggered) {
     Serial.printf("%s[自動-溫度] 室溫 %.1f°C > 25°C，自動開機\n", ts().c_str(), roomTemp);
+    acFan   = 4;
+    acSwingV = kPanasonicAcSwingVHigh;
+    acTemp  = 16;
     acPower = true;
     sendAC();
     autoTempTriggered = true;
@@ -137,6 +140,9 @@ void checkAutoAC() {
   bool at830 = workday && (totalMin == 8 * 60 + 30);
   if (at830 && !auto830Triggered) {
     Serial.printf("%s[自動-定時] 上班日 08:30 固定開機\n", ts().c_str());
+    acFan   = 4;
+    acSwingV = kPanasonicAcSwingVHigh;
+    acTemp  = 16;
     acPower = true;
     sendAC();
     auto830Triggered = true;

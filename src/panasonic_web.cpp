@@ -44,7 +44,9 @@ bool auto830Triggered   = false;
 bool autoSwingTriggered = false;
 
 unsigned long lastMotionTime = 0;
-const unsigned long kNoMotionOffMs = 2UL * 3600 * 1000;  // 2 小時無人關機
+const unsigned long kNoMotionOffMs  = 2UL * 3600 * 1000;  // 2 小時無人關機
+unsigned long pirHighSince = 0;
+const unsigned long kPirMinDurationMs = 3000;   // PIR 需持續 HIGH 3 秒才算有人
 
 unsigned long lastWifiCheck = 0;
 const unsigned long kWifiCheckMs = 30UL * 1000;  // 每 30 秒檢查 WiFi
@@ -123,8 +125,9 @@ void checkAutoAC() {
 
   bool workday  = (t.tm_wday >= 1 && t.tm_wday <= 5) && !isHoliday(&t);
 
-  // 規則一：上班日 07:30～10:00 室溫超過 25°C 自動開機
-  bool inWindow = workday && (totalMin >= 7 * 60 + 30) && (totalMin < 10 * 60);
+  // 規則一：上班日 07:30～10:00 室溫超過 25°C 自動開機（週一提早至 06:30）
+  int windowStart = (t.tm_wday == 1) ? (6 * 60 + 30) : (7 * 60 + 30);
+  bool inWindow = workday && (totalMin >= windowStart) && (totalMin < 10 * 60);
   if (inWindow && roomTemp > 25.0 && !autoTempTriggered) {
     Serial.printf("%s[自動-溫度] 室溫 %.1f°C > 25°C，自動開機\n", ts().c_str(), roomTemp);
     acFan   = 4;
@@ -333,10 +336,18 @@ void loop() {
   }
 
   if (digitalRead(kPirPin)) {
-    lastMotionTime = millis();
+    if (pirHighSince == 0) pirHighSince = millis();
+    if (millis() - pirHighSince >= kPirMinDurationMs) {
+      lastMotionTime = millis();
+    }
+  } else {
+    pirHighSince = 0;
   }
 
-  if (acPower && (millis() - lastMotionTime > kNoMotionOffMs)) {
+  struct tm tOff;
+  bool after1010 = getLocalTime(&tOff) &&
+                   (tOff.tm_hour > 10 || (tOff.tm_hour == 10 && tOff.tm_min >= 10));
+  if (acPower && after1010 && (millis() - lastMotionTime > kNoMotionOffMs)) {
     Serial.printf("%s[自動-無人] 2 小時無人，自動關機\n", ts().c_str());
     acPower = false;
     sendAC();

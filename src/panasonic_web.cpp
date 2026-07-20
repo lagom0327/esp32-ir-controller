@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <PubSubClient.h>
 #include <Preferences.h>
 #include <IRremoteESP8266.h>
 #include <ir_Panasonic.h>
@@ -14,6 +15,9 @@ const uint16_t kIrLedPin = 4;
 const uint16_t kPirPin   = 13;
 
 Preferences prefs;
+
+WiFiClient   espClient;
+PubSubClient mqttClient(espClient);
 
 const panasonic_ac_remote_model_t AC_MODEL = kPanasonicDke;
 
@@ -76,6 +80,26 @@ String ts() {
   return String(buf);
 }
 
+void mqttReconnect() {
+  if (mqttClient.connected()) return;
+  if (!mqttClient.connect("ESP32_Panasonic")) return;
+  mqttClient.publish(
+    "homeassistant/sensor/panasonic_temp/config",
+    "{\"name\":\"辦公室溫度\",\"unique_id\":\"panasonic_temp_01\","
+    "\"state_topic\":\"panasonic/sensor/temp\",\"unit_of_measurement\":\"°C\","
+    "\"device_class\":\"temperature\"}", true);
+  mqttClient.publish(
+    "homeassistant/sensor/panasonic_humidity/config",
+    "{\"name\":\"辦公室濕度\",\"unique_id\":\"panasonic_humidity_01\","
+    "\"state_topic\":\"panasonic/sensor/humidity\",\"unit_of_measurement\":\"%\","
+    "\"device_class\":\"humidity\"}", true);
+  mqttClient.publish(
+    "homeassistant/sensor/panasonic_ac_log/config",
+    "{\"name\":\"冷氣操作記錄\",\"unique_id\":\"panasonic_ac_log_01\","
+    "\"state_topic\":\"panasonic/ac/log\"}", true);
+  Serial.printf("%s[MQTT] 已連線，Discovery 已發送\n", ts().c_str());
+}
+
 void sendAC() {
   ac.setModel(AC_MODEL);
   ac.setPower(acPower);
@@ -87,6 +111,13 @@ void sendAC() {
   ac.send();
   Serial.printf("%s[IR] 送出 Power:%s Temp:%d Mode:%d Fan:%d\n",
     ts().c_str(), acPower ? "ON" : "OFF", acTemp, acMode, acFan);
+  mqttReconnect();
+  if (mqttClient.connected()) {
+    char logBuf[48];
+    snprintf(logBuf, sizeof(logBuf), "%s Power:%s Temp:%d",
+      ts().c_str(), acPower ? "ON" : "OFF", acTemp);
+    mqttClient.publish("panasonic/ac/log", logBuf, true);
+  }
   prefs.begin("ac", false);
   prefs.putBool("power", acPower);
   prefs.end();
@@ -289,6 +320,8 @@ void setup() {
     Serial.println("\n[WiFi] 連線失敗，請確認 SSID 與密碼");
   }
 
+  mqttClient.setServer(mqtt_server_panasonic, 1883);
+
   server.on("/", []()           { server.send(200, "text/html", htmlPage()); });
   server.on("/status",    []()  { server.send(200, "application/json", statusJson()); });
   server.on("/power/on",  []()  { acPower = true; lastMotionTime = millis(); sendAC(); redirect(); });
@@ -314,6 +347,7 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  mqttClient.loop();
 
   if (digitalRead(kPirPin)) {
     if (pirHighSince == 0) pirHighSince = millis();
@@ -353,6 +387,14 @@ void loop() {
       if (millis() - lastDhtLog > 120000) {
         lastDhtLog = millis();
         Serial.printf("%s[DHT11] 室溫:%.1f°C 濕度:%.0f%%\n", ts().c_str(), roomTemp, roomHumidity);
+        mqttReconnect();
+        if (mqttClient.connected()) {
+          char buf[8];
+          dtostrf(roomTemp, 4, 1, buf);
+          mqttClient.publish("panasonic/sensor/temp", buf, true);
+          dtostrf(roomHumidity, 4, 0, buf);
+          mqttClient.publish("panasonic/sensor/humidity", buf, true);
+        }
       }
       checkAutoAC();
     } else {

@@ -5,21 +5,15 @@
 #include <WebServer.h>
 #include <Preferences.h>
 #include <IRremoteESP8266.h>
-#include <IRrecv.h>
-#include <IRutils.h>
 #include <ir_Panasonic.h>
 #include <DHT.h>
 #include <time.h>
 #include "config.h"
 
 const uint16_t kIrLedPin = 4;
-const uint16_t kRecvPin  = 15;
 const uint16_t kPirPin   = 13;
 
 Preferences prefs;
-
-IRrecv irrecv(kRecvPin, 1024, 50, true);
-decode_results recvResults;
 
 const panasonic_ac_remote_model_t AC_MODEL = kPanasonicDke;
 
@@ -269,7 +263,6 @@ void setup() {
   delay(500);
   ac.begin();
   dht.begin();
-  irrecv.enableIRIn();
   pinMode(kPirPin, INPUT);
   lastMotionTime = millis();
 
@@ -321,19 +314,6 @@ void setup() {
 
 void loop() {
   server.handleClient();
-
-  if (irrecv.decode(&recvResults)) {
-    Serial.printf("%s[IR收] 協議: %s  bits: %d\n",
-      ts().c_str(), typeToString(recvResults.decode_type).c_str(), recvResults.bits);
-    if (recvResults.decode_type == PANASONIC_AC) {
-      IRPanasonicAc recv(kIrLedPin);
-      recv.setRaw(recvResults.state);
-      Serial.printf("  Model:%d Power:%d Temp:%d Mode:%d Fan:%d SwingV:%d SwingH:%d\n",
-        recv.getModel(), recv.getPower(), recv.getTemp(), recv.getMode(), recv.getFan(),
-        recv.getSwingVertical(), recv.getSwingHorizontal());
-    }
-    irrecv.resume();
-  }
 
   if (digitalRead(kPirPin)) {
     if (pirHighSince == 0) pirHighSince = millis();
